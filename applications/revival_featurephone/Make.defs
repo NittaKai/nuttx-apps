@@ -1,0 +1,3 @@
+ifneq ($(CONFIG_APPLICATIONS_REVIVAL_FEATUREPHONE),)
+CONFIGURED_APPS += $(APPDIR)/applications/revival_featurephone
+endif

@@ -1,0 +1,6 @@
+CompileFlags:
+  Add:
+    - "-I/home/soup1023/nuttxspace/nuttx/include"
+    - "-I/home/soup1023/nuttxspace/nuttx/arch/sim/include"
+    - "-I/home/soup1023/nuttxspace/apps/include"
+    - "-I/home/soup1023/nuttxspace/apps/graphics/lvgl"

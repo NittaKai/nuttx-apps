@@ -1,0 +1,9 @@
+config APPLICATIONS_REVIVAL_FEATUREPHONE
+	bool "Revival Feature Phone"
+	default n
+	depends on GRAPHICS_LVGL
+	select LV_USE_IMAGE
+	select LV_USE_LIST
+	select LV_USE_THEME_SIMPLE
+	---help---
+		Revival Feature Phone application.
