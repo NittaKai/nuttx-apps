@@ -4,6 +4,6 @@ config APPLICATIONS_REVIVAL_FEATUREPHONE
 	depends on GRAPHICS_LVGL
 	select LV_USE_IMAGE
 	select LV_USE_LIST
-	select LV_USE_THEME_SIMPLE
+	select LV_FONT_SIMSUN_14_CJK
 	---help---
 		Revival Feature Phone application.

@@ -1,11 +1,10 @@
-
 #include <stdio.h>
-#include <unistd.h>
-
-#include <lvgl/lvgl.h>
-
-int revival_featurephone_main()
+static void initialize_proc()
 {
-    printf("hello world");
+    printf("initialize...");
+}
+
+int revival_featurephone_main(int argc, char **argv)
+{
     return 0;
 }
