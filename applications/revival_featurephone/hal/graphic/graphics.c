@@ -1,107 +1,19 @@
-#include <stdint.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <time.h>
-#include <unistd.h>
-
-#include <nuttx/video/fb.h>
+#include "graphics.h"
+#include "fcntl.h"
 #include <lvgl/lvgl.h>
-
-static int g_fb_fd = -1;
+#include "nuttx/video/fb.h"
+#include "sys/ioctl.h"
+#include "sys/mman.h"
+#include "unistd.h"
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
 static uint8_t *g_fbmem;
-static struct fb_planeinfo_s g_planeinfo;
+static int g_fbd = -1;
 static struct fb_videoinfo_s g_videoinfo;
+static struct fb_planeinfo_s g_planeinfo;
 
-/*
- * /dev/fb0 を開き、実際の画面解像度と1ピクセルあたりの情報を取得する。
- *
- * 取得する情報:
- * - g_videoinfo.xres/yres: 画面の幅・高さ
- * - g_planeinfo.stride: 1行を格納するために必要なバイト数
- * - g_planeinfo.bpp: 1ピクセルのビット数（例: 16, 24, 32）
- * - g_planeinfo.fblen: フレームバッファ全体のバイト数
- */
-static int my_display_init(void)
-{
-    int ret;
-
-    /* Linux/NuttXのフレームバッファデバイスを読み書き可能で開く。
-     * ここでは画面解像度を固定値でなく、接続された表示装置から取得する。 */
-    g_fb_fd = open("/dev/fb0", O_RDWR);
-    if (g_fb_fd < 0)
-    {
-        fprintf(stderr, "failed to open /dev/fb0: %d\n", errno);
-        return -1;
-    }
-
-    /* 画面全体の解像度（幅・高さ）を取得する。 */
-    ret = ioctl(g_fb_fd, FBIOGET_VIDEOINFO,
-                (unsigned long)(uintptr_t)&g_videoinfo);
-    if (ret < 0)
-    {
-        fprintf(stderr, "FBIOGET_VIDEOINFO failed: %d\n", errno);
-        close(g_fb_fd);
-        g_fb_fd = -1;
-        return -1;
-    }
-
-    memset(&g_planeinfo, 0, sizeof(g_planeinfo));
-    /* フレームバッファの行幅や色深度、実メモリアドレスを取得する。 */
-    ret = ioctl(g_fb_fd, FBIOGET_PLANEINFO,
-                (unsigned long)(uintptr_t)&g_planeinfo);
-    if (ret < 0)
-    {
-        fprintf(stderr, "FBIOGET_PLANEINFO failed: %d\n", errno);
-        close(g_fb_fd);
-        g_fb_fd = -1;
-        return -1;
-    }
-
-    /* このアプリは16, 24, 32bppに対応する。
-     * それ以外の色深度は、無理に表示せずエラーとして処理を止める。 */
-    if (g_planeinfo.bpp != 16 && g_planeinfo.bpp != 24 &&
-        g_planeinfo.bpp != 32)
-    {
-        fprintf(stderr, "unsupported framebuffer bpp: %u\n",
-                g_planeinfo.bpp);
-        close(g_fb_fd);
-        g_fb_fd = -1;
-        return -1;
-    }
-
-    /* フレームバッファをアプリのメモリアドレス空間へ対応付けする。
-     * mmapに成功すると、配列のようにg_fbmemへ直接書き込める。 */
-    g_fbmem = mmap(NULL, g_planeinfo.fblen, PROT_READ | PROT_WRITE,
-                   MAP_SHARED | MAP_FILE, g_fb_fd, 0);
-    if (g_fbmem == MAP_FAILED)
-    {
-        /* カーネル空間のアドレスを直接使える構成では、
-         * ドライバが返したfbmemを代わりに使用する。 */
-        g_fbmem = g_planeinfo.fbmem;
-    }
-
-    if (g_fbmem == NULL)
-    {
-        fprintf(stderr, "failed to map /dev/fb0\n");
-        close(g_fb_fd);
-        g_fb_fd = -1;
-        return -1;
-    }
-
-    return 0;
-}
-
-/*
- * LVGLが描画した矩形領域を、物理フレームバッファへ書き込む。
- *
- * LVGL側の色形式と表示装置側の色形式が一致しないことがあるため、
- * 必要に応じてXRGB8888やRGB565へ変換する。
- */
-static void my_display_update(const lv_area_t *area, uint8_t *px_buf)
+static void display_update(const lv_area_t *area, uint8_t *px_buf)
 {
     int32_t x;
     int32_t y;
@@ -237,29 +149,86 @@ static void my_display_update(const lv_area_t *area, uint8_t *px_buf)
 #endif
 }
 
-/* LVGLは内部タイマーの経過時間をミリ秒で要求する。
- * clock_gettimeの値をアプリ起動からではなく、単調な時刻として返す。 */
-uint32_t time_define_millis(void)
+void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * px_buf)
 {
-    struct timespec ts;
+    /* LVGLが描画したピクセルを実フレームバッファへコピーする。 */
+    display_update(area, px_buf);
 
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-
-    return (uint32_t)(
-        ts.tv_sec * 1000 +
-        ts.tv_nsec / 1000000
-    );
+    /* DMAを使わず同期転送なので、ここでバッファ再利用可能を通知する。
+     * DMA転送を使う場合は、転送完了割込みの中でこの関数を呼ぶ。 */
+    lv_display_flush_ready(disp);
 }
 
-/*
- * LVGLから呼ばれるフラッシュコールバック。
- *
- * 1回の呼び出しで更新されるのは画面全体ではなく、描画した矩形だけ。
- * my_display_updateで矩形を実画面へ転送したあと、
- * lv_display_flush_readyで「この描画バッファはもう使ってよい」とLVGLへ返す。
- */
-void my_flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * px_buf)
-{
-    my_display_update(area, px_buf);
-    lv_display_flush_ready(disp);
+int graphics_init(void) {
+    int ret;
+    g_fbd = open("dev/fb0", O_RDWR);
+    if (g_fbd < 0) {
+        printf(":SORRY!:\n  FB open failed!: %d\n", errno);
+        return -1;
+    }
+    printf("==CONFIG==\n");
+    printf("fb_videoinfo: %p\n", (void *)&g_videoinfo);
+    printf("fb_planeinfo: %p\n", (void *)&g_planeinfo);
+    ret = ioctl(g_fbd, FBIOGET_VIDEOINFO, (uintptr_t)&g_videoinfo);
+    printf("ret: %d\n", ret);
+    if (ret < 0) {
+        printf(":SORRY!:\n  FBIOGET_VIDEOINFO failed!: %d\n", errno);
+        close(g_fbd);
+        g_fbd = -1;
+        return -1;
+    }
+    memset(&g_planeinfo, 0, sizeof(g_planeinfo));
+    ret = ioctl(g_fbd, FBIOGET_PLANEINFO, (uintptr_t)&g_planeinfo);
+    if (ret < 0) {
+        printf(":SORRY!:\n  FBIOGET_PLANEINFO failed!: %d\n", errno);
+        close(g_fbd);
+        g_fbd = -1;
+        return -1;
+    }
+    g_fbmem = mmap(NULL, g_planeinfo.fblen, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FILE, g_fbd, 0);
+    if (g_fbmem == MAP_FAILED) {
+        g_fbmem = g_planeinfo.fbmem;
+    }
+    if (g_fbmem == NULL) {
+        printf(":SORRY!:\n  fbmem failed!: %d\n", errno);
+        close(g_fbd);
+        g_fbd = -1;
+        return -1;
+    }
+    printf("graphic initialize success\n");
+    return 0;
+}
+int graphics_set(void) {
+    lv_display_t * display =
+        lv_display_create(g_videoinfo.xres, g_videoinfo.yres);
+
+    /* 部分描画用バッファを作る。
+     * 全画面分のメモリを確保せず、画面の約10分の1ずつLVGLへ描画させる。
+     * バッファの大きさは実画面の解像度とLVGLの色深度から計算する。 */
+    uint32_t lv_bytes_per_pixel = LV_COLOR_DEPTH / 8;
+    uint32_t buffer_pixels =
+        g_videoinfo.xres * g_videoinfo.yres / 10;
+    if (buffer_pixels < g_videoinfo.xres)
+    {
+        buffer_pixels = g_videoinfo.xres;
+    }
+
+    /* 1ピクセルのバイト数と描画ピクセル数から、
+     * LVGLへ渡すバッファの総バイト数を求める。 */
+    uint32_t buffer_size = buffer_pixels * lv_bytes_per_pixel;
+    uint8_t * render_buf = lv_malloc(buffer_size);
+    if (render_buf == NULL)
+    {
+        fprintf(stderr,
+                "could not allocate LVGL render buffer (%" PRIu32 " bytes)\n",
+                buffer_size);
+        lv_display_delete(display);
+        close(g_fbd);
+        g_fbd = -1;
+        return -1;
+    }
+    lv_display_set_buffers(display, render_buf, NULL, buffer_size,
+                           LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush_cb);
+    return 0;
 }

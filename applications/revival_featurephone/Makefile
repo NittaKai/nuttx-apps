@@ -6,6 +6,6 @@ STACKSIZE = 8192
 MODULE = $(CONFIG_APPLICATIONS_REVIVAL_FEATUREPHONE)
 
 MAINSRC = main.c
-# CSRCS = home_screen.c battery_icon.c
+CSRCS  += hal/graphic/graphics.c
 
 include $(APPDIR)/Application.mk
